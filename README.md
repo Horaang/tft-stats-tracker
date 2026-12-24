@@ -3,7 +3,8 @@
 A single-file website that tracks a group of Teamfight Tactics players on the
 NA ladder: standings, a ladder-climb graph with tier-labelled axis and
 Grandmaster/Challenger cutoff lines, average placement over time, top comps
-(named by carry), and a bounty list of most 8th-place finishes.
+(named by carry), a bounty list of most 8th-place finishes, and a fantasy league
+with head-to-head comparisons and season awards.
 
 ## How it works
 
@@ -13,6 +14,13 @@ page fetches live data from the tactics.tools API
 and renders with Chart.js (loaded from the jsDelivr CDN). Those are the only
 two external hosts the page talks to. The player list you add/remove is saved
 in your own browser's localStorage; nothing is sent anywhere else.
+
+## Fantasy league
+
+Players are paired round-robin each week (Monday to Sunday, Vancouver time) and
+score points by placement, with only their first 10 ranked games counting.
+Everything is computed from the match data the page already loads. Tune
+`FANTASY_POINTS`, `FANTASY_LINEUP` and `AWARD_MIN_GAMES` in the script.
 
 ## Run it
 

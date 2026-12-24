@@ -36,6 +36,19 @@
   .comps{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:18px}
   .comps .panel{margin-bottom:0}
   .scroll{overflow-x:auto}
+  select{background:var(--bg);border:1px solid var(--grid);border-radius:8px;color:var(--text);
+        padding:8px 10px;font-size:14px;max-width:100%}
+  .panel h3{font-size:14px;margin:18px 0 8px;color:var(--muted)}
+  .note{color:var(--muted);font-size:13px;margin:0 0 12px}
+  .controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:12px}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px}
+  .card{background:var(--bg);border:1px solid var(--grid);border-radius:10px;padding:12px;min-width:0}
+  .card .tag{color:var(--muted);font-size:12px}
+  .side{display:flex;justify-content:space-between;gap:10px;padding:5px 0;font-size:14px}
+  .side span:first-child{overflow-wrap:anywhere}
+  .lead{font-weight:700;color:#34D399}
+  .award-name{font-weight:700;margin:6px 0 2px;overflow-wrap:anywhere}
+  #tape td,#tape th{text-align:center;white-space:normal;overflow-wrap:anywhere}
   footer{color:var(--muted);font-size:12px;text-align:center;padding:8px 0 20px}
   @media(max-width:700px){.chart-box{height:420px}body{padding:12px}}
 </style>
@@ -63,6 +76,33 @@
       <th>Avg</th><th>Win %</th><th>Top 4 %</th><th>Ladder</th></tr></thead>
       <tbody></tbody>
     </table></div>
+  </div>
+
+  <div class="panel">
+    <h2>🏆 Fantasy league</h2>
+    <p class="note" id="fantasy-rules"></p>
+    <div class="controls"><label for="fantasy-week">Matchups for</label><select id="fantasy-week"></select></div>
+    <div class="cards" id="matchups"></div>
+    <h3>League table (completed weeks)</h3>
+    <div class="scroll"><table id="league">
+      <thead><tr><th>#</th><th>Player</th><th>W-L-T</th><th>Points for</th><th>Points against</th>
+      <th>Best week</th><th>Pts / game</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+  </div>
+
+  <div class="panel">
+    <h2>⚔️ Head-to-head</h2>
+    <div class="controls">
+      <select id="h2h-a" aria-label="First player"></select> vs
+      <select id="h2h-b" aria-label="Second player"></select>
+    </div>
+    <div id="h2h-result"></div>
+  </div>
+
+  <div class="panel">
+    <h2>🎖️ Season awards</h2>
+    <div class="cards" id="awards"></div>
   </div>
 
   <div class="panel">
@@ -311,14 +351,204 @@ function renderBounty(){
     <td><strong>${r.eighths}</strong></td><td>${r.games}</td>
     <td>${r.games?Math.round(r.eighths/r.games*1000)/10+"%":"—"}</td></tr>`).join("");
 }
-function renderAll(){ renderChips(); renderStandings(); renderCharts(); renderBounty(); renderComps(); }
+
+// ---------- Fantasy league, head-to-head and awards ----------
+const FANTASY_POINTS = {1:10,2:7,3:5,4:3,5:0,6:-1,7:-2,8:-4}; // placement -> points
+const FANTASY_LINEUP = 10;   // only a player's first N games count each week, so volume can't buy wins
+const AWARD_MIN_GAMES = 10;  // ranked games needed to qualify for an award
+const WEEK_MS = 7*864e5;
+const hourFmt = new Intl.DateTimeFormat("en-US",{timeZone:"America/Vancouver",hour:"2-digit",hourCycle:"h23"});
+let fantasyWeek = null, h2hPick = [null,null];
+
+function weekOf(day){ // YYYY-MM-DD -> the Monday that starts its week
+  const d = new Date(day+"T12:00:00Z");
+  d.setUTCDate(d.getUTCDate()-(d.getUTCDay()+6)%7);
+  return d.toISOString().slice(0,10);
+}
+function nextWeek(week){ return new Date(Date.parse(week+"T12:00:00Z")+WEEK_MS).toISOString().slice(0,10); }
+function rankedGames(payload){
+  return (payload.matches||[]).filter(m=>m.queueId===1100)
+    .map(m=>({id:m.id, t:m.dateTime, place:m.info.placement, lp:m.lpDiff}))
+    .sort((a,b)=>a.t-b.t);
+}
+function fantasyWeeks(games){
+  const weeks = {};
+  for(const g of games) (weeks[weekOf(dayOf(g.t))] ||= []).push(FANTASY_POINTS[g.place]??0);
+  for(const w of Object.keys(weeks)){
+    const lineup = weeks[w].slice(0,FANTASY_LINEUP); // games are already oldest first
+    weeks[w] = {games:lineup.length, points:lineup.reduce((a,b)=>a+b,0)};
+  }
+  return weeks;
+}
+function longestRun(games, test){
+  let best=0, run=0;
+  for(const g of games){ run = test(g) ? run+1 : 0; best = Math.max(best,run); }
+  return best;
+}
+function profile(name){ // season summary, or null when there are no ranked games
+  const d = data[name], games = d?.games||[], n = games.length;
+  if(!n) return null;
+  const rate = test => games.filter(test).length/n;
+  const avg = games.reduce((s,g)=>s+g.place,0)/n;
+  const gains = games.map(g=>g.lp).filter(Number.isFinite);
+  return {n, avg, wins:games.filter(g=>g.place===1).length,
+    winRate:rate(g=>g.place===1), top4Rate:rate(g=>g.place<=4), eighthRate:rate(g=>g.place===8),
+    spread:Math.sqrt(games.reduce((s,g)=>s+(g.place-avg)**2,0)/n),
+    nightRate:rate(g=>+hourFmt.format(new Date(g.t))<6),
+    hot:longestRun(games,g=>g.place<=4), cold:longestRun(games,g=>g.place>4),
+    ppg:games.reduce((s,g)=>s+(FANTASY_POINTS[g.place]??0),0)/n,
+    bestWeek:Math.max(...Object.values(d.weeks).map(w=>w.points)),
+    bestGain:gains.length?Math.max(...gains):null,
+    main:d.comps[0]||null, rank:d.rows[d.rows.length-1]||null};
+}
+function pairings(week){ // round-robin; an odd player out gets a bye (null)
+  const list = players.map(p=>p);
+  if(list.length%2) list.push(null);
+  const n = list.length; if(!n) return [];
+  const shift = Math.floor(Date.parse(week+"T12:00:00Z")/WEEK_MS)%(n-1), rest = list.slice(1);
+  const order = [list[0], ...rest.slice(shift), ...rest.slice(0,shift)];
+  return Array.from({length:n/2},(_,i)=>[order[i],order[n-1-i]]);
+}
+function matchup(week, a, b){ // result: 1 = a leads, -1 = b leads, 0 = tie, null = not a contest
+  const [x,y] = [a,b].map(p=>p && data[p.name]?.weeks[week] || null);
+  if(!a||!b||!data[a.name]||!data[b.name]||(!x&&!y)) return {x,y,result:null};
+  if(!x||!y) return {x,y,result:x?1:-1}; // not playing a ranked game is a forfeit
+  return {x,y,result:Math.sign(x.points-y.points)};
+}
+function seasonWeeks(){
+  const played = players.flatMap(p=>Object.keys(data[p.name]?.weeks||{})).sort();
+  const current = weekOf(dayOf(Date.now())), weeks = [];
+  for(let w = played[0]||current; w<=current; w = nextWeek(w)) weeks.push(w);
+  return weeks;
+}
+const pct = v => Math.round(v*1000)/10+"%";
+const nameTag = p => `<span class="dot" style="background:${p.color}"></span>${esc(p.name)}`;
+const weekLabel = w => new Date(w+"T12:00:00Z").toLocaleDateString("en-US",{month:"short",day:"numeric",timeZone:"UTC"});
+
+function renderFantasy(){
+  const weeks = seasonWeeks(), current = weeks[weeks.length-1];
+  const selected = weeks.includes(fantasyWeek) ? fantasyWeek : current;
+  document.getElementById("fantasy-rules").textContent =
+    `Weekly matchups, Monday to Sunday (Vancouver time). Your first ${FANTASY_LINEUP} ranked games count: ` +
+    Object.entries(FANTASY_POINTS).map(([place,pts])=>`#${place} ${pts>0?"+":""}${pts}`).join(" · ") +
+    ". No ranked games is a forfeit. The schedule follows your player list, so adding or removing players reshuffles it.";
+  const select = document.getElementById("fantasy-week");
+  select.innerHTML = weeks.map((w,i)=>`<option value="${w}"${w===selected?" selected":""}>Week ${i+1} · ${weekLabel(w)}${w===current?" (live)":""}</option>`).reverse().join("");
+  select.onchange = ()=>{ fantasyWeek = select.value===current ? null : select.value; renderFantasy(); };
+
+  document.getElementById("matchups").innerHTML = pairings(selected).map(([a,b])=>{
+    if(!a||!b) return `<div class="card"><div class="tag">Bye week</div><div class="side"><span>${nameTag(a||b)}</span></div></div>`;
+    const m = matchup(selected,a,b);
+    const side = (p,s,won)=>`<div class="side"><span>${nameTag(p)}</span><span class="${won?"lead":""}">${
+      !data[p.name] ? "no data" : s ? `${s.points} pts · ${s.games}/${FANTASY_LINEUP}` : "no games"}</span></div>`;
+    const tag = m.result===null ? "No contest yet" : m.result===0 ? "Tied" : selected===current ? "Live" : "Final";
+    return `<div class="card"><div class="tag">${selected!==current&&m.result===null?"No contest":tag}</div>${side(a,m.x,m.result===1)}${side(b,m.y,m.result===-1)}</div>`;
+  }).join("");
+
+  const table = new Map(players.map(p=>[p.name,{p,w:0,l:0,t:0,pf:0,pa:0}]));
+  for(const week of weeks.slice(0,-1)) for(const [a,b] of pairings(week)){
+    const m = matchup(week,a,b);
+    if(m.result===null) continue;
+    const A = table.get(a.name), B = table.get(b.name), x = m.x?.points??0, y = m.y?.points??0;
+    A.pf+=x; A.pa+=y; B.pf+=y; B.pa+=x;
+    if(m.result===0){ A.t++; B.t++; }
+    else { (m.result>0?A:B).w++; (m.result>0?B:A).l++; }
+  }
+  const winPct = r => (r.w+r.l+r.t) ? (r.w+r.t/2)/(r.w+r.l+r.t) : -1;
+  const rows = [...table.values()].sort((a,b)=>winPct(b)-winPct(a)||b.pf-a.pf);
+  document.querySelector("#league tbody").innerHTML = rows.map((r,i)=>{
+    const s = profile(r.p.name);
+    return `<tr><td>${i+1}</td><td>${nameTag(r.p)}</td><td><strong>${r.w}-${r.l}-${r.t}</strong></td>
+      <td>${r.pf}</td><td>${r.pa}</td><td>${s?s.bestWeek:"—"}</td><td>${s?s.ppg.toFixed(2):"—"}</td></tr>`;
+  }).join("");
+}
+function sharedLobbies(a, b){
+  const theirs = new Map((data[b]?.games||[]).map(g=>[g.id,g.place]));
+  let games=0, ahead=0;
+  for(const g of data[a]?.games||[]) if(theirs.has(g.id)){ games++; if(g.place<theirs.get(g.id)) ahead++; }
+  return {games, ahead, behind:games-ahead};
+}
+function renderHeadToHead(){
+  const names = players.map(p=>p.name), out = document.getElementById("h2h-result");
+  const a = names.includes(h2hPick[0]) ? h2hPick[0] : names.find(n=>n!==h2hPick[1]);
+  const b = names.includes(h2hPick[1]) && h2hPick[1]!==a ? h2hPick[1] : names.find(n=>n!==a);
+  ["h2h-a","h2h-b"].forEach((id,i)=>{
+    const el = document.getElementById(id), mine = i?b:a, other = i?a:b;
+    el.innerHTML = names.map(n=>`<option value="${esc(n)}"${n===mine?" selected":""}>${esc(n)}</option>`).join("");
+    el.onchange = ()=>{ // picking the other side's player swaps the two
+      h2hPick = i ? [a,el.value] : [el.value,b];
+      if(el.value===other) h2hPick = [b,a];
+      renderHeadToHead();
+    };
+  });
+  if(!a||!b){ out.innerHTML = `<p class="note">Track at least two players to compare them.</p>`; return; }
+  const A = profile(a), B = profile(b);
+  if(!A||!B){ out.innerHTML = `<p class="note">No ranked games loaded for ${esc(!A?a:b)}.</p>`; return; }
+  const lobby = sharedLobbies(a,b);
+  // label, value getter, formatter, direction (1 = higher is better, -1 = lower is better, 0 = neutral)
+  const stats = [
+    ["Rank", s=>s.rank?.score, (v,s)=>`${rankLabel(s.rank)} ${s.rank.lp} LP`, 1],
+    ["Ranked games", s=>s.n, v=>v, 0],
+    ["Avg placement", s=>s.avg, v=>v.toFixed(2), -1],
+    ["Win rate", s=>s.winRate, pct, 1],
+    ["Top 4 rate", s=>s.top4Rate, pct, 1],
+    ["8th rate", s=>s.eighthRate, pct, -1],
+    ["Fantasy pts / game", s=>s.ppg, v=>v.toFixed(2), 1],
+    ["Best fantasy week", s=>s.bestWeek, v=>v, 1],
+    ["Longest top 4 streak", s=>s.hot, v=>v, 1],
+    ["Biggest LP gain", s=>s.bestGain, v=>"+"+v, 1],
+    ["Favourite carry", s=>s.main?.comp, v=>esc(v), 0]
+  ];
+  let wins = [0,0];
+  const cell = (v,s,fmt,won)=>`<td class="${won?"lead":""}">${v==null?"—":fmt(v,s)}</td>`;
+  const body = stats.map(([label,get,fmt,dir])=>{
+    const x = get(A), y = get(B), edge = dir && x!=null && y!=null ? Math.sign(x-y)*dir : 0;
+    if(edge>0) wins[0]++; if(edge<0) wins[1]++;
+    return `<tr>${cell(x,A,fmt,edge>0)}<th>${label}</th>${cell(y,B,fmt,edge<0)}</tr>`;
+  }).join("");
+  const [pa,pb] = [a,b].map(n=>players.find(p=>p.name===n));
+  out.innerHTML = `<p class="note">${lobby.games
+      ? `Same ranked lobby ${lobby.games} time${lobby.games===1?"":"s"}: ${esc(a)} placed higher ${lobby.ahead}, ${esc(b)} placed higher ${lobby.behind}.`
+      : "These two haven't met in a ranked lobby yet."}</p>
+    <div class="scroll"><table id="tape"><thead><tr><th>${nameTag(pa)}</th><th>${wins[0]} – ${wins[1]}</th><th>${nameTag(pb)}</th></tr></thead>
+    <tbody>${body}</tbody></table></div>`;
+}
+function renderAwards(){
+  const pool = players.map(p=>({p,s:profile(p.name)})).filter(r=>r.s && r.s.n>=AWARD_MIN_GAMES);
+  // title, value getter, description, direction (1 = highest wins, -1 = lowest wins)
+  const awards = [
+    ["👑 Lobby king", s=>s.wins, v=>`${v} first-place finishes`, 1],
+    ["🚀 Best week", s=>s.bestWeek, v=>`${v} fantasy points in one week`, 1],
+    ["🔥 On fire", s=>s.hot, v=>`${v} top 4s in a row`, 1],
+    ["🧊 Ice cold", s=>s.cold, v=>`${v} bottom 4s in a row`, 1],
+    ["🎯 Steady hands", s=>s.spread, v=>`Placements vary by just ±${v.toFixed(2)}`, -1],
+    ["🎢 First or eighth", s=>s.winRate+s.eighthRate, v=>`${pct(v)} of games end 1st or 8th`, 1],
+    ["🐴 One-trick", s=>s.main?.share, (v,s)=>`${pct(v)} of games on ${esc(s.main.comp)}`, 1],
+    ["🦉 Night owl", s=>s.nightRate, v=>`${pct(v)} of games between midnight and 6am Vancouver time`, 1]
+  ];
+  document.getElementById("awards").innerHTML = !pool.length
+    ? `<p class="note">Awards unlock once a player has ${AWARD_MIN_GAMES} ranked games.</p>`
+    : awards.map(([title,get,text,dir])=>{
+      const vals = pool.map(r=>({...r,v:get(r.s)})).filter(r=>r.v!=null);
+      const best = Math.max(...vals.map(r=>r.v*dir))*dir, winners = vals.filter(r=>r.v===best);
+      if(!winners.length || (dir>0 && best<=0)) return "";
+      return `<div class="card"><div class="tag">${title}</div>
+        ${winners.map(r=>`<div class="award-name">${nameTag(r.p)}</div>`).join("")}
+        <div class="tag">${text(best,winners[0].s)}</div></div>`;
+    }).join("");
+}
+function buildPlayer(payload){
+  const games = rankedGames(payload);
+  return {rows:dailyRows(payload), comps:compRows(payload), eighths:countEighths(payload), games, weeks:fantasyWeeks(games)};
+}
+function renderAll(){ renderChips(); renderStandings(); renderFantasy(); renderHeadToHead(); renderAwards(); renderCharts(); renderBounty(); renderComps(); }
 async function loadAll(){
   const status = document.getElementById("status");
   status.textContent = "Loading live data from tactics.tools…";
   try{ cutoffs = await fetchCutoffs(); }catch(e){}
   const results = await Promise.allSettled(players.map(async p=>{
     const payload = await fetchPlayer(p.name);
-    data[p.name] = {rows:dailyRows(payload), comps:compRows(payload), eighths:countEighths(payload)};
+    data[p.name] = buildPlayer(payload);
   }));
   const failed = results.filter(r=>r.status==="rejected").length;
   status.textContent = "Live from tactics.tools · updated " +
@@ -335,12 +565,12 @@ document.getElementById("add-form").onsubmit = async e=>{
   if(players.some(p=>p.name.toLowerCase()===name.toLowerCase())){ err.textContent = "Already tracked."; return; }
   try{
     const payload = await fetchPlayer(name);
-    const rows = dailyRows(payload);
-    if(!rows.length) throw new Error("no data");
+    const built = buildPlayer(payload);
+    if(!built.rows.length) throw new Error("no data");
     const used = new Set(players.map(p=>p.color));
     const color = PALETTE.find(c=>!used.has(c)) || PALETTE[players.length % PALETTE.length];
     players.push({name, color});
-    data[name] = {rows, comps:compRows(payload), eighths:countEighths(payload)};
+    data[name] = built;
     savePlayers(); input.value = ""; renderAll();
   }catch(ex){ err.textContent = `Couldn't find ${name} on NA.`; }
 };

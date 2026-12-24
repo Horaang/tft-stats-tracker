@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TFT Stats Tracker</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root{--bg:#0F172A;--panel:#131E36;--grid:#26334D;--text:#E2E8F0;--muted:#94A3B8;--accent:#38BDF8}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:20px}
+  .wrap{max-width:1240px;margin:0 auto}
+  h1{font-size:26px;margin:0 0 4px}
+  .sub{color:var(--muted);font-size:13px;margin-bottom:18px}
+  .panel{background:var(--panel);border:1px solid var(--grid);border-radius:12px;padding:16px;margin-bottom:18px}
+  .panel h2{font-size:16px;margin:0 0 12px}
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  th{color:var(--muted);text-align:left;font-weight:600;padding:6px 8px;border-bottom:1px solid var(--grid);white-space:nowrap}
+  td{padding:7px 8px;border-bottom:1px solid rgba(38,51,77,.5);white-space:nowrap}
+  .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px}
+  .chart-box{position:relative;height:520px}
+  .chart-box.small{height:380px}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+  .chip{display:inline-flex;align-items:center;gap:7px;background:var(--bg);border:1px solid var(--grid);
+        border-radius:999px;padding:5px 6px 5px 12px;font-size:13px}
+  .chip button{background:none;border:none;color:var(--muted);cursor:pointer;font-size:15px;line-height:1;padding:2px 6px}
+  .chip button:hover{color:#EF4444}
+  form{display:flex;gap:8px;flex-wrap:wrap}
+  input{background:var(--bg);border:1px solid var(--grid);border-radius:8px;color:var(--text);
+        padding:9px 12px;font-size:14px;min-width:220px}
+  button.primary{background:var(--accent);border:none;border-radius:8px;color:#082F49;
+        padding:9px 16px;font-size:14px;font-weight:600;cursor:pointer}
+  button.ghost{background:none;border:1px solid var(--grid);border-radius:8px;color:var(--text);
+        padding:9px 16px;font-size:14px;cursor:pointer}
+  .error{color:#F87171;font-size:13px;margin-top:8px;min-height:16px}
+  .comps{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:18px}
+  .comps .panel{margin-bottom:0}
+  .scroll{overflow-x:auto}
+  footer{color:var(--muted);font-size:12px;text-align:center;padding:8px 0 20px}
+  @media(max-width:700px){.chart-box{height:420px}body{padding:12px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>TFT Stats Tracker</h1>
+  <div class="sub" id="status">Loading live data from tactics.tools…</div>
+
+  <div class="panel">
+    <h2>Players</h2>
+    <div class="chips" id="chips"></div>
+    <form id="add-form">
+      <input id="riot-id" placeholder="Riot ID, e.g. name#tag (NA)" autocomplete="off">
+      <button class="primary" type="submit">Add player</button>
+      <button class="ghost" type="button" id="refresh">Refresh</button>
+    </form>
+    <div class="error" id="error"></div>
+  </div>
+
+  <div class="panel">
+    <h2>Standings</h2>
+    <div class="scroll"><table id="standings">
+      <thead><tr><th>Player</th><th>Rank</th><th>LP</th><th>7-day</th><th>Games</th>
+      <th>Avg</th><th>Win %</th><th>Top 4 %</th><th>Ladder</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+  </div>
+
+  <div class="panel">
+    <h2>Ladder climb — rank over time</h2>
+    <div class="chart-box"><canvas id="ladder"></canvas></div>
+  </div>
+
+  <div class="panel">
+    <h2>Average placement over time (lower is better)</h2>
+    <div class="chart-box small"><canvas id="avg"></canvas></div>
+  </div>
+
+  <div class="panel">
+    <h2>💀 Bounty list — most 8ths</h2>
+    <div class="scroll"><table id="bounty">
+      <thead><tr><th>#</th><th>Player</th><th>8ths</th><th>Games</th><th>8th rate</th></tr></thead>
+      <tbody></tbody>
+    </table></div>
+  </div>
+
+  <div class="comps" id="comps"></div>
+  <footer>Data from tactics.tools · Set 19 · Cutoff lines follow the NA ladder above the 200 / 500 LP floors</footer>
+</div>
+
+<script>
+const SET = 190, GM_FLOOR = 200, CHALL_FLOOR = 500;
+const DEFAULT_PLAYERS = [
+  {name:"etyu#uwu", color:"#38BDF8"}, {name:"parttmerr#na1", color:"#F472B6"},
+  {name:"horang#meow", color:"#FACC15"}, {name:"bubbles#kitti", color:"#34D399"},
+  {name:"ausername#8948", color:"#A78BFA"},
+  {name:"big fish#1517", color:"#FB923C"},
+  {name:"regalvampire#skull", color:"#2DD4BF"}
+];
+const PALETTE = ["#38BDF8","#F472B6","#FACC15","#34D399","#A78BFA","#FB923C","#2DD4BF","#F87171","#93C5FD","#E879F9"];
+const TIER_BASE = {IRON:0,BRONZE:400,SILVER:800,GOLD:1200,PLATINUM:1600,EMERALD:2000,DIAMOND:2400,MASTER:2800,GRANDMASTER:2800,CHALLENGER:2800};
+const DIV_OFF = {IV:0,III:100,II:200,I:300,"":0};
+const tzFmt = new Intl.DateTimeFormat("en-CA",{timeZone:"America/Vancouver",year:"numeric",month:"2-digit",day:"2-digit"});
+const dayOf = ts => tzFmt.format(new Date(ts)); // YYYY-MM-DD
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let players = loadPlayers();
+let cutoffs = {grandmaster:{}, challenger:{}};
+let data = {}; // name -> {rows, comps}
+let ladderChart, avgChart;
+
+function loadPlayers(){
+  try{ const p = JSON.parse(localStorage.getItem("tft-players")); if(Array.isArray(p)&&p.length) return p; }catch(e){}
+  return structuredClone(DEFAULT_PLAYERS);
+}
+function savePlayers(){ localStorage.setItem("tft-players", JSON.stringify(players)); }
+function score(tier, div, lp){
+  const base = TIER_BASE[tier]??2800;
+  return ["MASTER","GRANDMASTER","CHALLENGER"].includes(tier) ? base+lp : base+(DIV_OFF[div]??0)+lp;
+}
+function cutoffOn(key, day, floor){
+  const byDay = cutoffs[key]||{}; let best = floor;
+  for(const d of Object.keys(byDay).sort()){ if(d<=day) best = byDay[d]; else break; }
+  return best;
+}
+async function fetchJSON(url){ const r = await fetch(url); if(!r.ok) throw new Error(r.status); return r.json(); }
+async function fetchPlayer(name){
+  const [g,t] = name.split("#");
+  return fetchJSON(`https://ap.tft.tools/player/stats/na1/${encodeURIComponent(g)}%23${encodeURIComponent(t)}/${SET}/500`);
+}
+async function fetchCutoffs(){
+  const d = await fetchJSON(`https://ap.tft.tools/player/master-ranks/na1/${SET}`);
+  const out = {};
+  for(const [key,floor] of [["grandmaster",GM_FLOOR],["challenger",CHALL_FLOOR]]){
+    out[key] = {};
+    for(const [ts,lp] of (d[key]||[]).slice().sort((a,b)=>a[0]-b[0]))
+      out[key][dayOf(ts*1000)] = Math.max(floor, lp);
+  }
+  return out;
+}
+function dailyRows(payload){
+  const rankHist = (payload.rankHistory||[]).slice().sort((a,b)=>a[0]-b[0]);
+  const matches = (payload.matches||[]).filter(m=>m.queueId===1100).sort((a,b)=>a.dateTime-b.dateTime);
+  if(!rankHist.length) return [];
+  const cum = {}; let g=0,ps=0,w=0,t4=0;
+  for(const m of matches){
+    const d = dayOf(m.dateTime), p = m.info.placement;
+    g++; ps+=p; w+=p===1?1:0; t4+=p<=4?1:0; cum[d]=[g,ps,w,t4];
+  }
+  const rankByDay = {};
+  for(const [ts,label,lp,games] of rankHist) rankByDay[dayOf(ts*1000)] = [label,lp,games];
+  const days = Object.keys(rankByDay).sort();
+  const rows = []; let lastRank=null,lastCum=null;
+  const cur = new Date(days[0]+"T12:00:00Z"), today = new Date(dayOf(Date.now())+"T12:00:00Z");
+  while(cur<=today){
+    const ds = cur.toISOString().slice(0,10);
+    if(rankByDay[ds]) lastRank = rankByDay[ds];
+    if(cum[ds]) lastCum = cum[ds];
+    if(lastRank){
+      const [label,lp,games] = lastRank, parts = label.split(" ");
+      let tier = parts[0]; const div = parts[1]||"";
+      let cg=games,ww=0,tt=0,avg=null;
+      if(lastCum && lastCum[0]>0){ [cg,ps,ww,tt]=lastCum; avg=Math.round(ps/cg*100)/100; }
+      if(tier==="MASTER"){
+        if(lp>=cutoffOn("challenger",ds,CHALL_FLOOR)) tier="CHALLENGER";
+        else if(lp>=cutoffOn("grandmaster",ds,GM_FLOOR)) tier="GRANDMASTER";
+      }
+      rows.push({date:ds,tier,div,lp,games,wins:ww,top4:tt,avg,score:score(tier,div,lp),ladder:null});
+    }
+    cur.setUTCDate(cur.getUTCDate()+1);
+  }
+  const local = payload.playerInfo && payload.playerInfo.localRank;
+  if(rows.length && local) rows[rows.length-1].ladder = local[0];
+  return rows;
+}
+function cleanTrait(raw){
+  return raw.replace(/^DA_/,"").replace(/\d+$/,"").replace(/(?<=[a-z])(?=[A-Z])/g," ");
+}
+function carryName(match){
+  const units = match.info.units||[];
+  if(!units.length) return "Unknown";
+  const best = units.reduce((a,b)=>{
+    const ai=(a.items2||[]).length, bi=(b.items2||[]).length;
+    if(bi!==ai) return bi>ai?b:a;
+    if(b.rarity!==a.rarity) return b.rarity>a.rarity?b:a;
+    return b.tier>a.tier?b:a;
+  });
+  return cleanTrait(best.id);
+}
+function compRows(payload){
+  const agg = {}; let total = 0;
+  for(const m of payload.matches||[]){
+    if(m.queueId!==1100) continue;
+    total++;
+    const comp = carryName(m);
+    const a = agg[comp] ||= [0,0,0,0], p = m.info.placement;
+    a[0]++; a[1]+=p; a[2]+=p===1?1:0; a[3]+=p<=4?1:0;
+  }
+  return Object.entries(agg).map(([comp,a])=>({
+    comp, games:a[0], share:total?a[0]/total:0, avg:Math.round(a[1]/a[0]*100)/100,
+    winPct:a[2]/a[0], top4Pct:a[3]/a[0]
+  })).sort((x,y)=>y.games-x.games).slice(0,10);
+}
+function rankLabel(r){
+  const t = r.tier.charAt(0)+r.tier.slice(1).toLowerCase();
+  return (r.div && !["MASTER","GRANDMASTER","CHALLENGER"].includes(r.tier)) ? `${t} ${r.div}` : t;
+}
+function tierTick(v){
+  if(v>=2800) return v===2800 ? "Master" : "M+"+(v-2800);
+  const tiers = [[2400,"D"],[2000,"E"],[1600,"P"],[1200,"G"],[800,"S"],[400,"B"],[0,"I"]];
+  for(const [base,letter] of tiers) if(v>=base) return letter+(4-Math.floor((v-base)/100));
+  return v;
+}
+function allDates(){
+  const s = new Set();
+  for(const p of players) for(const r of data[p.name]?.rows||[]) s.add(r.date);
+  return [...s].sort();
+}
+function renderChips(){
+  document.getElementById("chips").innerHTML = players.map(p=>
+    `<span class="chip"><span class="dot" style="background:${p.color}"></span>${esc(p.name)}
+     <button data-remove="${esc(p.name)}" title="Remove">×</button></span>`).join("");
+  document.querySelectorAll("[data-remove]").forEach(b=>b.onclick=()=>{
+    if(confirm(`Remove ${b.dataset.remove} from the tracker?`)){
+      players = players.filter(p=>p.name!==b.dataset.remove);
+      delete data[b.dataset.remove]; savePlayers(); renderAll();
+    }
+  });
+}
+function renderStandings(){
+  const rows = players.map(p=>{
+    const rs = data[p.name]?.rows||[]; if(!rs.length) return null;
+    const last = rs[rs.length-1];
+    const weekAgo = rs[Math.max(0,rs.length-8)];
+    return {p,last,delta:last.score-weekAgo.score};
+  }).filter(Boolean).sort((a,b)=>b.last.score-a.last.score);
+  document.querySelector("#standings tbody").innerHTML = rows.map(({p,last,delta})=>`<tr>
+    <td><span class="dot" style="background:${p.color}"></span>${esc(p.name)}</td>
+    <td>${rankLabel(last)}</td><td>${last.lp}</td>
+    <td style="color:${delta>=0?"#34D399":"#F87171"}">${delta>=0?"+":""}${delta}</td>
+    <td>${last.games}</td><td>${last.avg??"—"}</td>
+    <td>${last.games?Math.round(last.wins/last.games*1000)/10+"%":"—"}</td>
+    <td>${last.games?Math.round(last.top4/last.games*1000)/10+"%":"—"}</td>
+    <td>${last.ladder?"#"+last.ladder:"—"}</td></tr>`).join("");
+}
+function seriesFor(key){
+  return players.map(p=>({
+    label:p.name, borderColor:p.color, backgroundColor:p.color, borderWidth:2.4,
+    pointRadius:2.5, pointHoverRadius:5, tension:.35, spanGaps:true,
+    data:(data[p.name]?.rows||[]).map(r=>({x:r.date,y:r[key],row:r}))
+  }));
+}
+function chartOpts(yTitle, yMin, yMax, reverse, tickCb){
+  return {responsive:true,maintainAspectRatio:false,interaction:{mode:"nearest",intersect:false},
+    plugins:{legend:{position:"right",labels:{color:"#E2E8F0",usePointStyle:true,boxWidth:8}},
+      tooltip:{callbacks:{label:c=>{
+        const r=c.raw.row;
+        return r ? ` ${c.dataset.label}: ${rankLabel(r)} ${r.lp} LP · avg ${r.avg??"—"}` : ` ${c.dataset.label}`;
+      }}}},
+    scales:{
+      x:{type:"category",ticks:{color:"#94A3B8",maxTicksLimit:8,
+           callback:function(v){const d=this.getLabelForValue(v);
+             return new Date(d+"T12:00:00Z").toLocaleDateString("en-US",{month:"short",day:"numeric",timeZone:"UTC"});}},
+         grid:{color:"#26334D"}},
+      y:{min:yMin,max:yMax,reverse:!!reverse,beginAtZero:false,
+         title:yTitle?{display:true,text:yTitle,color:"#94A3B8"}:undefined,
+         ticks:{color:"#94A3B8",stepSize:tickCb?100:0.5,autoSkip:false,
+                maxTicksLimit:tickCb?30:undefined,callback:tickCb||undefined},
+         grid:{color:"#26334D"}}}};
+}
+function renderCharts(){
+  const dates = allDates();
+  const cutoffSeries = [["challenger",CHALL_FLOOR,"#FACC15","Challenger cutoff"],
+                        ["grandmaster",GM_FLOOR,"#EF4444","GM cutoff"]]
+    .map(([key,floor,color,label])=>({label,borderColor:color,backgroundColor:color,
+      borderWidth:1.8,borderDash:[7,6],pointRadius:0,tension:0,
+      data:dates.map(d=>({x:d,y:2800+cutoffOn(key,d,floor)}))}));
+  if(ladderChart) ladderChart.destroy();
+  if(avgChart) avgChart.destroy();
+  ladderChart = new Chart(document.getElementById("ladder"),{type:"line",
+    data:{labels:dates,datasets:[...seriesFor("score"),...cutoffSeries]},
+    options:chartOpts(null,1100,3400,false,tierTick)});
+  avgChart = new Chart(document.getElementById("avg"),{type:"line",
+    data:{labels:dates,datasets:seriesFor("avg")},
+    options:chartOpts("Avg placement",2,5,true,null)});
+}
+function renderComps(){
+  document.getElementById("comps").innerHTML = players.map(p=>{
+    const rows = data[p.name]?.comps||[];
+    return `<div class="panel"><h2><span class="dot" style="background:${p.color}"></span>${esc(p.name)} — top comps</h2>
+    <div class="scroll"><table><thead><tr><th>Comp</th><th>Games</th><th>Share</th><th>Avg</th><th>Win %</th><th>Top 4 %</th></tr></thead>
+    <tbody>${rows.map(c=>`<tr><td>${esc(c.comp)}</td><td>${c.games}</td>
+      <td>${Math.round(c.share*1000)/10}%</td><td>${c.avg}</td>
+      <td>${Math.round(c.winPct*1000)/10}%</td><td>${Math.round(c.top4Pct*1000)/10}%</td></tr>`).join("")}
+    </tbody></table></div></div>`;
+  }).join("");
+}
+function countEighths(payload){
+  let eighths=0, games=0;
+  for(const m of payload.matches||[]){
+    if(m.queueId!==1100) continue;
+    games++; if(m.info.placement===8) eighths++;
+  }
+  return {eighths, games};
+}
+function renderBounty(){
+  const rows = players.map(p=>({p, ...(data[p.name]?.eighths||{eighths:0,games:0})}))
+    .sort((a,b)=>b.eighths-a.eighths);
+  document.querySelector("#bounty tbody").innerHTML = rows.map((r,i)=>`<tr>
+    <td>${i+1}</td>
+    <td><span class="dot" style="background:${r.p.color}"></span>${esc(r.p.name)}</td>
+    <td><strong>${r.eighths}</strong></td><td>${r.games}</td>
+    <td>${r.games?Math.round(r.eighths/r.games*1000)/10+"%":"—"}</td></tr>`).join("");
+}
+function renderAll(){ renderChips(); renderStandings(); renderCharts(); renderBounty(); renderComps(); }
+async function loadAll(){
+  const status = document.getElementById("status");
+  status.textContent = "Loading live data from tactics.tools…";
+  try{ cutoffs = await fetchCutoffs(); }catch(e){}
+  const results = await Promise.allSettled(players.map(async p=>{
+    const payload = await fetchPlayer(p.name);
+    data[p.name] = {rows:dailyRows(payload), comps:compRows(payload), eighths:countEighths(payload)};
+  }));
+  const failed = results.filter(r=>r.status==="rejected").length;
+  status.textContent = "Live from tactics.tools · updated " +
+    new Date().toLocaleTimeString([], {hour:"numeric",minute:"2-digit"}) +
+    (failed?` · ${failed} player(s) failed to load`:"");
+  renderAll();
+}
+document.getElementById("refresh").onclick = loadAll;
+document.getElementById("add-form").onsubmit = async e=>{
+  e.preventDefault();
+  const input = document.getElementById("riot-id"), err = document.getElementById("error");
+  const name = input.value.trim(); err.textContent = "";
+  if(!/^[^#]+#[^#]+$/.test(name)){ err.textContent = "Use name#tag format."; return; }
+  if(players.some(p=>p.name.toLowerCase()===name.toLowerCase())){ err.textContent = "Already tracked."; return; }
+  try{
+    const payload = await fetchPlayer(name);
+    const rows = dailyRows(payload);
+    if(!rows.length) throw new Error("no data");
+    const used = new Set(players.map(p=>p.color));
+    const color = PALETTE.find(c=>!used.has(c)) || PALETTE[players.length % PALETTE.length];
+    players.push({name, color});
+    data[name] = {rows, comps:compRows(payload), eighths:countEighths(payload)};
+    savePlayers(); input.value = ""; renderAll();
+  }catch(ex){ err.textContent = `Couldn't find ${name} on NA.`; }
+};
+loadAll();
+</script>
+</body>
+</html>
